@@ -1,0 +1,39 @@
+# Shared services for all client instances on one server (started by `tnctl install`).
+# Each client gets its own database + login in Postgres and its own key prefix in Redis.
+name: tnbot
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tnbot-postgres
+    env_file: ${TNBOT_HOME:-/opt/tnbot}/.secrets # POSTGRES_PASSWORD
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=120"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [tnbot]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: tnbot-redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
+    networks: [tnbot]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+networks:
+  tnbot:
+    name: tnbot
+
+volumes:
+  pgdata:
+  redisdata:
