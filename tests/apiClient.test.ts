@@ -1,0 +1,56 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { silentLogger } from '../src/lib/logger.js';
+import { BlueSmsAgentApi, normaliseAllocationResult } from '../src/panel/agentApi.js';
+
+afterEach(() => vi.unstubAllGlobals());
+
+function capture(response: unknown, status = 201) {
+  const calls: Array<{ url: string; body: unknown; auth: string | null }> = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    calls.push({ url, body: init.body ? JSON.parse(String(init.body)) : null, auth: new Headers(init.headers).get('Authorization') });
+    return new Response(JSON.stringify(response), { status, headers: { 'Content-Type': 'application/json' } });
+  });
+  return calls;
+}
+
+describe('BlueSmsAgentApi.allocate', () => {
+  const numbers = [
+    { id: 90211, number: '201234567890' },
+    { id: 90212, number: '201234567891' },
+  ];
+
+  it('posts number_ids + payment_term to Agent API /v1/allocations', async () => {
+    const calls = capture({ success: true, data: { created_count: 2, assignment_ids: [7101, 7102] } });
+    const api = new BlueSmsAgentApi({ baseUrl: 'https://agent-api.blue-sms.net', token: 'tok', logger: silentLogger });
+    const result = await api.allocate({ clientId: 47, payout: 0.018, payterm: '7/1', numbers });
+    expect(calls[0]).toMatchObject({
+      url: 'https://agent-api.blue-sms.net/v1/allocations',
+      auth: 'Bearer tok',
+      body: {
+        client_id: 47,
+        number_ids: [90211, 90212],
+        payment_term: '7/1',
+        client_price_per_sms: 0.018,
+        notes: null,
+      },
+    });
+    expect(result.totalUpdated).toBe(2);
+    expect(result.assignmentIds).toEqual([7101, 7102]);
+  });
+
+  it('maps HTTP 429 to PanelError busy (not a per-user cooldown)', async () => {
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ success: false, error: { code: 'RATE_LIMIT', message: 'busy' } }), { status: 429 }));
+    const api = new BlueSmsAgentApi({ baseUrl: 'https://agent-api.blue-sms.net', token: 'tok', logger: silentLogger });
+    await expect(api.allocate({ clientId: 1, payout: 0.01, payterm: '7/1', numbers })).rejects.toMatchObject({ kind: 'busy', status: 429 });
+  });
+});
+
+describe('normaliseAllocationResult', () => {
+  it('accepts created_count, assigned, and updated shapes', () => {
+    expect(normaliseAllocationResult({ created_count: 3 }).totalUpdated).toBe(3);
+    expect(normaliseAllocationResult({ assigned: 4 }).totalUpdated).toBe(4);
+    expect(normaliseAllocationResult({ updated: 5 }).totalUpdated).toBe(5);
+    expect(normaliseAllocationResult({ assigned_count: 2, assignment_ids: [1, 2] }).totalUpdated).toBe(2);
+    expect(normaliseAllocationResult({ assignment_ids: [9, 8, 7] }).totalUpdated).toBe(3);
+  });
+});
