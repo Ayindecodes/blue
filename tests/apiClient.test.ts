@@ -57,6 +57,37 @@ describe('normaliseAllocationResult', () => {
   });
 });
 
+describe('BlueSmsAgentApi.firstAvailableNumbers', () => {
+  it('pages until unassigned numbers are found', async () => {
+    const pages: unknown[] = [
+      {
+        success: true,
+        data: {
+          items: [{ id: 1, msisdn: '111', range_id: 10, assigned_client: { id: 7 }, status: 'assigned' }],
+          pagination: { page: 1, page_size: 100, total_pages: 2 },
+        },
+      },
+      {
+        success: true,
+        data: {
+          items: [{ id: 2, msisdn: '222', range_id: 10, assigned_client: null, status: 'assigned', assigned_agent_payout: 0.01 }],
+          pagination: { page: 2, page_size: 100, total_pages: 2 },
+        },
+      },
+    ];
+    vi.stubGlobal('fetch', async (url: string) => {
+      const page = Number(new URL(url).searchParams.get('page') ?? '1');
+      return new Response(JSON.stringify(pages[page - 1] ?? { success: true, data: { items: [] } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const api = new BlueSmsAgentApi({ baseUrl: 'https://agent-api.blue-sms.net', token: 'tok', logger: silentLogger });
+    const nums = await api.firstAvailableNumbers(10, 1);
+    expect(nums).toEqual([expect.objectContaining({ id: 2, number: '222', clientId: 0, rangeId: 10 })]);
+  });
+});
+
 describe('BlueSmsWebApi.allocateNumbers', () => {
   it('posts bulk assignment to web API when Agent token is absent', async () => {
     const calls: Array<{ url: string; body: unknown }> = [];
@@ -93,5 +124,59 @@ describe('BlueSmsWebApi.allocateNumbers', () => {
       assignment_payment_term: '7/1',
     });
     expect(result.totalUpdated).toBe(2);
+  });
+});
+
+describe('BlueSmsWebApi.listAvailableNumbers', () => {
+  it('pages past client-assigned rows until it finds unassigned stock for the range', async () => {
+    const pages: Record<string, unknown>[] = [
+      {
+        success: true,
+        data: {
+          items: [
+            { id: 1, msisdn: '111', range_id: 321, range_name: 'Nigeria|Glo|SH-01', assigned_client: { id: 99 }, status: 'assigned' },
+            { id: 2, msisdn: '222', range_id: 321, range_name: 'Nigeria|Glo|SH-01', assigned_client: { id: 98 }, status: 'assigned' },
+          ],
+          pagination: { page: 1, page_size: 100, total_pages: 2 },
+        },
+      },
+      {
+        success: true,
+        data: {
+          items: [
+            { id: 3, msisdn: '333', range_id: 321, range_name: 'Nigeria|Glo|SH-01', assigned_client: null, status: 'assigned', assigned_agent_payout: 0.012 },
+            { id: 4, msisdn: '444', range_id: 999, range_name: 'Other', assigned_client: null, status: 'assigned' },
+            { id: 5, msisdn: '555', range_id: 321, range_name: 'Nigeria|Glo|SH-01', assigned_client: null, status: 'assigned', assigned_agent_payout: 0.012 },
+          ],
+          pagination: { page: 2, page_size: 100, total_pages: 2 },
+        },
+      },
+    ];
+    let pageCalls = 0;
+    vi.stubGlobal('fetch', async (url: string) => {
+      pageCalls += 1;
+      const u = new URL(url);
+      const page = Number(u.searchParams.get('page') ?? '1');
+      return new Response(JSON.stringify(pages[page - 1] ?? { success: true, data: { items: [] } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const auth = {
+      login: async () => ({ token: 'jwt-web', user: { id: 1, role: 'agent' } }),
+    } as unknown as BlueSmsWebAuth;
+    const api = new BlueSmsWebApi(auth, {
+      apiBaseUrl: 'https://api.blue-sms.net',
+      siteOrigin: 'https://blue-sms.net',
+      username: 'agent',
+      password: 'pw',
+      logger: silentLogger,
+    });
+    const nums = await api.listAvailableNumbers(321, 2);
+    expect(pageCalls).toBeGreaterThanOrEqual(2);
+    expect(nums).toEqual([
+      expect.objectContaining({ id: 3, number: '333', clientId: 0, rangeId: 321 }),
+      expect.objectContaining({ id: 5, number: '555', clientId: 0, rangeId: 321 }),
+    ]);
   });
 });

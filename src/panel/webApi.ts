@@ -153,18 +153,55 @@ export class BlueSmsWebApi {
     }
   }
 
-  /** Numbers free for client assignment (agent inventory, no assigned_client). */
+  /**
+   * Numbers free for client assignment (agent inventory, no assigned_client).
+   *
+   * Blue SMS `allocation=available` still returns client-assigned rows first; free
+   * stock (assigned_client == null) often starts many pages later. Page until we
+   * collect `limit` unassigned numbers for this range_id.
+   */
   async listAvailableNumbers(rangeId: number, limit: number): Promise<PanelNumber[]> {
-    const data = await this.get<Page<RawWebNumber>>('/my/sms/numbers', {
-      range_id: rangeId,
-      allocation: 'available',
-      page: 1,
-      page_size: Math.min(Math.max(limit, 1), 100),
-    });
-    return (data.items ?? [])
-      .map(mapWebNumber)
-      .filter((n) => n.clientId === 0)
-      .slice(0, limit);
+    const want = Math.max(limit, 1);
+    const pageSize = Math.min(Math.max(want * 2, 100), 500);
+    const out: PanelNumber[] = [];
+    const maxPages = 50;
+
+    for (let page = 1; page <= maxPages && out.length < want; page++) {
+      const data = await this.get<Page<RawWebNumber>>('/my/sms/numbers', {
+        range_id: rangeId,
+        allocation: 'available',
+        page,
+        page_size: pageSize,
+      });
+      const items = data.items ?? [];
+      if (items.length === 0) break;
+
+      for (const raw of items) {
+        const n = mapWebNumber(raw);
+        if (n.clientId !== 0) continue;
+        if (n.rangeId !== undefined && n.rangeId !== rangeId) continue;
+        out.push(n);
+        if (out.length >= want) break;
+      }
+
+      const totalPages = data.pagination?.total_pages;
+      if (totalPages) {
+        if (page >= totalPages) break;
+      } else if (items.length < pageSize) {
+        break;
+      }
+    }
+
+    if (out.length === 0) {
+      this.opts.logger.warn({ rangeId, limit: want }, 'No unassigned numbers found after paging web /my/sms/numbers');
+    } else if (out.length < want) {
+      this.opts.logger.warn(
+        { rangeId, wanted: want, found: out.length },
+        'Fewer unassigned numbers than requested after paging web /my/sms/numbers',
+      );
+    }
+
+    return out.slice(0, want);
   }
 
   async listClientNumbers(clientId: number, rangeId?: number): Promise<PanelNumber[]> {

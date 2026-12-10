@@ -192,9 +192,48 @@ export class BlueSmsAgentApi {
     return items.map(mapNumber);
   }
 
+  /**
+   * Free numbers for a range. Agent API `allocation=available` can still front-load
+   * client-assigned rows; page until we collect `limit` with clientId === 0.
+   */
   async firstAvailableNumbers(rangeId: number, limit: number): Promise<PanelNumber[]> {
-    const rows = await this.listNumbers({ rangeId, allocation: 'available', page: 1, pageSize: Math.min(limit, 100) });
-    return rows.filter((n) => n.clientId === 0).slice(0, limit);
+    const want = Math.max(limit, 1);
+    const pageSize = Math.min(Math.max(want * 2, 100), 500);
+    const out: PanelNumber[] = [];
+    const maxPages = 50;
+
+    for (let page = 1; page <= maxPages && out.length < want; page++) {
+      const data = await this.call<Page<RawNumber>>('GET', '/v1/numbers', {
+        query: {
+          range_id: rangeId,
+          allocation: 'available',
+          page,
+          page_size: pageSize,
+        },
+      });
+      const items = data.items ?? [];
+      if (items.length === 0) break;
+
+      for (const raw of items) {
+        const n = mapNumber(raw);
+        if (n.clientId !== 0) continue;
+        if (n.rangeId !== undefined && n.rangeId !== rangeId) continue;
+        out.push(n);
+        if (out.length >= want) break;
+      }
+
+      const totalPages = data.pagination?.total_pages;
+      if (totalPages) {
+        if (page >= totalPages) break;
+      } else if (items.length < pageSize) {
+        break;
+      }
+    }
+
+    if (out.length === 0) {
+      this.opts.logger.warn({ rangeId, limit: want }, 'No unassigned numbers found after paging Agent API /v1/numbers');
+    }
+    return out.slice(0, want);
   }
 
   async listClientNumbers(clientId: number, rangeId?: number): Promise<PanelNumber[]> {
