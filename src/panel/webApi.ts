@@ -1,7 +1,8 @@
 import type { Logger } from '../lib/logger.js';
 import { PanelError } from '../lib/errors.js';
 import { panelRequest, readJson } from './http.js';
-import type { PanelClient, RangeInfo, SmsRecord } from './types.js';
+import type { AllocateNumbersInput, AllocationResult, PanelClient, PanelNumber, RangeInfo, SmsRecord } from './types.js';
+import { normaliseAllocationResult } from './agentApi.js';
 import type { BlueSmsWebAuth } from './webAuth.js';
 
 interface ApiEnvelope<T> {
@@ -58,31 +59,42 @@ export class BlueSmsWebApi {
     return token;
   }
 
-  private async get<T>(path: string, query?: Record<string, string | number | undefined | null>): Promise<T> {
-    const token = await this.bearer();
-    const res = await panelRequest(this.url(path, query), {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Origin: this.opts.siteOrigin,
-        'User-Agent': 'Mozilla/5.0 (compatible; BlueSmsBot/1.0)',
-      },
-      raw: true,
-    });
-    if (res.status === 401) {
-      this.token = null;
-      const retryToken = await this.bearer();
-      const retry = await panelRequest(this.url(path, query), {
-        headers: { Authorization: `Bearer ${retryToken}`, Origin: this.opts.siteOrigin },
+  private async request<T>(
+    method: string,
+    path: string,
+    opts?: { query?: Record<string, string | number | undefined | null>; json?: unknown; okStatuses?: number[] },
+  ): Promise<T> {
+    const okStatuses = opts?.okStatuses ?? [200, 201, 202];
+    const once = async (token: string) => {
+      const res = await panelRequest(this.url(path, opts?.query), {
+        method,
+        json: opts?.json,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Origin: this.opts.siteOrigin,
+          'User-Agent': 'Mozilla/5.0 (compatible; BlueSmsBot/1.0)',
+        },
         raw: true,
       });
-      const body = await readJson<ApiEnvelope<T>>(retry, path);
-      if (!retry.ok) throw new PanelError(body.message ?? `Web API ${path} failed`, 'protocol', retry.status);
-      return body.data as T;
+      return { res, body: await readJson<ApiEnvelope<T>>(res, path) };
+    };
+
+    let token = await this.bearer();
+    let { res, body } = await once(token);
+    if (res.status === 401) {
+      this.token = null;
+      token = await this.bearer();
+      ({ res, body } = await once(token));
     }
-    if (res.status === 429) throw new PanelError('Web API busy (HTTP 429)', 'busy', 429);
-    const body = await readJson<ApiEnvelope<T>>(res, path);
-    if (!res.ok) throw new PanelError(body.error?.message ?? body.message ?? `Web API ${path} failed`, 'protocol', res.status);
+    if (res.status === 429) throw new PanelError(body.error?.message ?? 'Web API busy (HTTP 429)', 'busy', 429);
+    if (!okStatuses.includes(res.status) || body.success === false) {
+      throw new PanelError(body.error?.message ?? body.message ?? `Web API ${path} failed`, 'protocol', res.status);
+    }
     return body.data as T;
+  }
+
+  private get<T>(path: string, query?: Record<string, string | number | undefined | null>): Promise<T> {
+    return this.request('GET', path, { query });
   }
 
   async listRanges(): Promise<RangeInfo[]> {
@@ -140,6 +152,78 @@ export class BlueSmsWebApi {
       throw err;
     }
   }
+
+  /** Numbers free for client assignment (agent inventory, no assigned_client). */
+  async listAvailableNumbers(rangeId: number, limit: number): Promise<PanelNumber[]> {
+    const data = await this.get<Page<RawWebNumber>>('/my/sms/numbers', {
+      range_id: rangeId,
+      allocation: 'available',
+      page: 1,
+      page_size: Math.min(Math.max(limit, 1), 100),
+    });
+    return (data.items ?? [])
+      .map(mapWebNumber)
+      .filter((n) => n.clientId === 0)
+      .slice(0, limit);
+  }
+
+  async listClientNumbers(clientId: number, rangeId?: number): Promise<PanelNumber[]> {
+    const data = await this.get<Page<RawWebNumber>>('/my/sms/numbers', {
+      client_id: clientId,
+      range_id: rangeId,
+      allocation: 'assigned',
+      page: 1,
+      page_size: 100,
+    });
+    return (data.items ?? []).map(mapWebNumber).filter((n) => n.clientId === clientId);
+  }
+
+  /**
+   * Fallback allocate path when Agent API Bearer is not configured:
+   * POST /api/v1/my/sms/assignments/numbers/bulk
+   */
+  async allocateNumbers(input: AllocateNumbersInput): Promise<AllocationResult> {
+    const data = await this.request<Record<string, unknown>>('POST', '/my/sms/assignments/numbers/bulk', {
+      json: {
+        number_ids: input.numbers.map((n) => n.id),
+        assigned_client_id: input.clientId,
+        assignment_payment_term: input.payterm,
+        notes: input.notes ?? `bot payout=${input.payout}`,
+      },
+      okStatuses: [200, 201, 202],
+    });
+    const normalised = normaliseAllocationResult((data ?? {}) as Record<string, unknown>);
+    if (normalised.totalUpdated === 0) {
+      // Some web responses omit counts; treat requested size as success signal and let gateway verify.
+      return { totalUpdated: input.numbers.length, raw: (data as Record<string, unknown>) ?? {} };
+    }
+    return normalised;
+  }
+}
+
+interface RawWebNumber {
+  id: number | string;
+  msisdn?: string;
+  number?: string;
+  range_id?: number | string;
+  range_name?: string;
+  status?: string;
+  assigned_client?: { id?: number; username?: string } | null;
+  assigned_agent_payout?: number | null;
+  assigned_client_payout?: number | null;
+}
+
+function mapWebNumber(r: RawWebNumber): PanelNumber {
+  const clientId = r.assigned_client?.id ? Number(r.assigned_client.id) : 0;
+  return {
+    id: Number(r.id),
+    rangeName: String(r.range_name ?? ''),
+    number: String(r.msisdn ?? r.number ?? ''),
+    agentPayout: Number(r.assigned_agent_payout ?? 0),
+    clientId,
+    clientPayout: Number(r.assigned_client_payout ?? 0),
+    rangeId: r.range_id !== undefined ? Number(r.range_id) : undefined,
+  };
 }
 
 function mapWebCdr(r: Record<string, unknown>): SmsRecord {

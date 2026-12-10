@@ -46,16 +46,15 @@ See [`docs/DEPLOY.md`](docs/DEPLOY.md) for the env checklist and go-live steps.
 
 ### Panel
 
-1. Create an **Agent Developer API** key on the panel and set `TEMP_NUMBERS_API_TOKEN`.
-2. Set SMS webhook (recommended) to `https://<host>/hooks/sms/<SMS_WEBHOOK_SECRET>` for event `sms.accepted`.
-3. If the webhook cannot reach the box, leave `OTP_POLL_ENABLED=true` so the bot polls Agent API CDR
-   (`/v1/cdr`, trying `/v1/messages` / web `/api/v1/messages` when present).
+1. Prefer an **Agent Developer API** key (`TEMP_NUMBERS_API_TOKEN`). If unset, the number-adder uses web API allocate with the agent username/password.
+2. OTP path (deferred): set SMS webhook to `https://<host>/hooks/sms/<SMS_WEBHOOK_SECRET>` for `sms.accepted`, or set `OTP_POLL_ENABLED=true` with `OTP_BOT_TOKEN` to poll CDR.
 
 ### Telegram
 
-1. Create **dedicated** bots for this site (`TELEGRAM_BOT_TOKEN`, `OTP_BOT_TOKEN`) — do not reuse another site’s tokens.
-2. Add the main bot to the group; `/approvegroup` then `/linkmessage`.
-3. OTP bot: add to the delivery group and `/otphere` (main-bot admins).
+1. Create a **dedicated** main bot (`TELEGRAM_BOT_TOKEN` / `BOT_TOKEN`) — do not reuse another site’s token. OTP bot is optional later.
+2. Set `OWNER_TELEGRAM_ID` and optionally `TELEGRAM_GROUP_ID` (positive ids become `-100…`).
+3. Add the main bot to the group; `/approvegroup` if env seed did not match, then `/linkmessage`.
+4. OTP later: add OTP bot to the delivery group and `/otphere`.
 
 ## Commands
 

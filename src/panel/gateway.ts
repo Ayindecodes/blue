@@ -35,13 +35,6 @@ export class PanelGateway implements TempNumbersGateway {
     private readonly logger: Logger,
   ) {}
 
-  private requireAgentApi(): BlueSmsAgentApi {
-    if (!this.agentApi) {
-      throw new PanelError('TEMP_NUMBERS_API_TOKEN is not set — Agent API Bearer token required for allocations', 'auth');
-    }
-    return this.agentApi;
-  }
-
   listClients(): Promise<PanelClient[]> {
     return this.clientsCache.get('all', async () => {
       if (this.agentApi) {
@@ -109,16 +102,40 @@ export class PanelGateway implements TempNumbersGateway {
   }
 
   async getUnallocatedNumbers(rangeId: number, limit: number): Promise<PanelNumber[]> {
-    return this.requireAgentApi().firstAvailableNumbers(rangeId, limit);
+    if (this.agentApi) {
+      try {
+        return await this.agentApi.firstAvailableNumbers(rangeId, limit);
+      } catch (err) {
+        if (err instanceof PanelError && err.kind === 'busy') throw err;
+        this.logger.warn({ err }, 'Agent API firstAvailableNumbers failed; falling back to web API');
+      }
+    }
+    return this.webApi.listAvailableNumbers(rangeId, limit);
   }
 
   async getClientNumbers(clientId: number, rangeId?: number): Promise<PanelNumber[]> {
-    return this.requireAgentApi().listClientNumbers(clientId, rangeId);
+    if (this.agentApi) {
+      try {
+        return await this.agentApi.listClientNumbers(clientId, rangeId);
+      } catch (err) {
+        if (err instanceof PanelError && err.kind === 'busy') throw err;
+        this.logger.warn({ err }, 'Agent API listClientNumbers failed; falling back to web API');
+      }
+    }
+    return this.webApi.listClientNumbers(clientId, rangeId);
   }
 
   async allocateNumbers(input: AllocateNumbersInput): Promise<AllocationResult> {
     try {
-      return await this.requireAgentApi().allocate(input);
+      if (this.agentApi) {
+        try {
+          return await this.agentApi.allocate(input);
+        } catch (err) {
+          if (err instanceof PanelError && (err.kind === 'busy' || err.kind === 'auth')) throw err;
+          this.logger.warn({ err }, 'Agent API allocate failed; falling back to web API bulk assignment');
+        }
+      }
+      return await this.webApi.allocateNumbers(input);
     } finally {
       this.stockCache.clear();
     }

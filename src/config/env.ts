@@ -23,17 +23,29 @@ const SharedEnvSchema = z.object({
   OTP_SEND_INTERVAL_MS: z.coerce.number().int().min(500).max(60_000).default(3100),
   OTP_RETENTION_DAYS: z.coerce.number().int().min(1).max(90).default(7),
   OTP_HTTP_PORT: z.coerce.number().int().positive().default(8081),
-  /** Poll Agent API / web CDR when SMS webhook cannot reach this host. */
+  /**
+   * Poll Agent API CDR when webhook cannot reach this host.
+   * Default false: number-adder runs without OTP; enable only with OTP_BOT_TOKEN.
+   */
   OTP_POLL_ENABLED: z
     .string()
     .optional()
-    .transform((v) => v === undefined || v === '' || v === '1' || v.toLowerCase() === 'true'),
+    .transform((v) => v === '1' || (typeof v === 'string' && v.toLowerCase() === 'true')),
   OTP_POLL_SECONDS: z.coerce.number().int().min(5).max(300).default(20),
 });
 
 const MainEnvSchema = SharedEnvSchema.extend({
-  TELEGRAM_BOT_TOKEN: z.string().min(10, 'TELEGRAM_BOT_TOKEN is required'),
+  /** Prefer TELEGRAM_BOT_TOKEN; loadEnv also accepts BOT_TOKEN as an alias. */
+  TELEGRAM_BOT_TOKEN: z.string().min(10, 'TELEGRAM_BOT_TOKEN (or BOT_TOKEN) is required'),
   TELEGRAM_ADMIN_BOT_TOKEN: optionalString,
+
+  /**
+   * Approved working group. Positive IDs like 5587633825 are normalised to
+   * Telegram supergroup form `-1005587633825`. Negative IDs are kept as-is.
+   * Owner can still `/approvegroup` in-chat to confirm the live chat id.
+   */
+  TELEGRAM_GROUP_ID: optionalString,
+  TELEGRAM_GROUP_TITLE: optionalString,
 
   /** Public site origin (SPA), e.g. https://blue-sms.net */
   TEMP_NUMBERS_BASE_URL: z.string().url().default('https://blue-sms.net'),
@@ -44,7 +56,10 @@ const MainEnvSchema = SharedEnvSchema.extend({
 
   TEMP_NUMBERS_AGENT_USERNAME: z.string().min(1),
   TEMP_NUMBERS_AGENT_PASSWORD: z.string().min(1),
-  /** Agent Developer API Bearer key (required for live allocate / stock via Agent API). */
+  /**
+   * Agent Developer API Bearer key (preferred for allocate).
+   * When empty, the bot falls back to the web API with the agent username/password.
+   */
   TEMP_NUMBERS_API_TOKEN: optionalString,
 
   /**
@@ -128,7 +143,11 @@ function mapPayterm(raw: string): string {
 }
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
-  return parseOrThrow(MainEnvWithOwner, source);
+  const normalised: NodeJS.ProcessEnv = { ...source };
+  if (!normalised.TELEGRAM_BOT_TOKEN?.trim() && normalised.BOT_TOKEN?.trim()) {
+    normalised.TELEGRAM_BOT_TOKEN = normalised.BOT_TOKEN;
+  }
+  return parseOrThrow(MainEnvWithOwner, normalised);
 }
 
 export function loadOtpEnv(source: NodeJS.ProcessEnv = process.env): OtpEnv {
@@ -137,4 +156,19 @@ export function loadOtpEnv(source: NodeJS.ProcessEnv = process.env): OtpEnv {
 
 export function otpFooter(env: { OTP_FOOTER?: string; BRAND_NAME: string }): string {
   return env.OTP_FOOTER?.trim() || `Panel - ${env.BRAND_NAME}`;
+}
+
+/**
+ * Telegram group/supergroup chat ids are negative.
+ * Users often paste the positive absolute id from bots/clients; map that to `-100{id}`.
+ */
+export function normaliseTelegramGroupId(raw: string | number): number {
+  const text = String(raw).trim();
+  const n = Number(text);
+  if (!Number.isFinite(n) || n === 0) {
+    throw new Error(`Invalid TELEGRAM_GROUP_ID: ${text}`);
+  }
+  const truncated = Math.trunc(n);
+  if (truncated < 0) return truncated;
+  return Number(`-100${truncated}`);
 }

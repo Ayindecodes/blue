@@ -27,5 +27,5 @@ Allocate success payloads are normalised from `created_count` / `assigned` / `up
 
 ## Bot processes
 
-1. **Main bot** — grammY + Fastify (`/health`, `/hooks/sms/:secret`), allocation, optional CDR poller when `OTP_BOT_TOKEN` + `OTP_POLL_ENABLED`
-2. **OTP bot** — registers groups via `/otphere`; receives posts from main webhook/poller (Mediatel-style forward, not re-add gate)
+1. **Main bot (number-adder)** — grammY + Fastify (`/health`, optional `/hooks/sms/:secret`). Stock/allocate prefer Agent API Bearer; fall back to web JWT (`/my/sms/...`) when `TEMP_NUMBERS_API_TOKEN` is unset. OTP poller only when `OTP_BOT_TOKEN` + `OTP_POLL_ENABLED=true`.
+2. **OTP bot (optional / deferred)** — registers groups via `/otphere`; receives posts from main webhook/poller (Mediatel-style forward, not re-add gate)

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from '../src/lib/logger.js';
 import { BlueSmsAgentApi, normaliseAllocationResult } from '../src/panel/agentApi.js';
+import { BlueSmsWebApi } from '../src/panel/webApi.js';
+import type { BlueSmsWebAuth } from '../src/panel/webAuth.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -52,5 +54,44 @@ describe('normaliseAllocationResult', () => {
     expect(normaliseAllocationResult({ updated: 5 }).totalUpdated).toBe(5);
     expect(normaliseAllocationResult({ assigned_count: 2, assignment_ids: [1, 2] }).totalUpdated).toBe(2);
     expect(normaliseAllocationResult({ assignment_ids: [9, 8, 7] }).totalUpdated).toBe(3);
+  });
+});
+
+describe('BlueSmsWebApi.allocateNumbers', () => {
+  it('posts bulk assignment to web API when Agent token is absent', async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      calls.push({ url, body: init.body ? JSON.parse(String(init.body)) : null });
+      return new Response(JSON.stringify({ success: true, data: { assigned: 2 } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const auth = {
+      login: async () => ({ token: 'jwt-web', user: { id: 1, role: 'agent' } }),
+    } as unknown as BlueSmsWebAuth;
+    const api = new BlueSmsWebApi(auth, {
+      apiBaseUrl: 'https://api.blue-sms.net',
+      siteOrigin: 'https://blue-sms.net',
+      username: 'agent',
+      password: 'pw',
+      logger: silentLogger,
+    });
+    const result = await api.allocateNumbers({
+      clientId: 47,
+      payout: 0.018,
+      payterm: '7/1',
+      numbers: [
+        { id: 1, number: '201' },
+        { id: 2, number: '202' },
+      ],
+    });
+    expect(calls[0]?.url).toContain('/api/v1/my/sms/assignments/numbers/bulk');
+    expect(calls[0]?.body).toMatchObject({
+      number_ids: [1, 2],
+      assigned_client_id: 47,
+      assignment_payment_term: '7/1',
+    });
+    expect(result.totalUpdated).toBe(2);
   });
 });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { loadEnv } from '../src/config/env.js';
+import { loadEnv, normaliseTelegramGroupId } from '../src/config/env.js';
 import { createServices, initialiseServices } from '../src/domain/services.js';
 import { MemoryCoordination } from '../src/infra/coordination.js';
 import { silentLogger } from '../src/lib/logger.js';
@@ -124,6 +124,40 @@ describe('instance configuration', () => {
     expect(env.TEMP_NUMBERS_BASE_URL).toBe('https://blue-sms.net');
     expect(env.BLUE_SMS_AGENT_API_BASE_URL).toBe('https://agent-api.blue-sms.net');
     expect(env.TEMP_NUMBERS_PAYTERM).toBe('7/1');
+  });
+
+  it('accepts BOT_TOKEN as TELEGRAM_BOT_TOKEN alias', () => {
+    const env = loadEnv({
+      BOT_TOKEN: '999888:ABCDEFGHIJ',
+      TEMP_NUMBERS_AGENT_USERNAME: 'agent',
+      TEMP_NUMBERS_AGENT_PASSWORD: 'pw',
+      DATABASE_URL: 'postgres://x',
+      OWNER_TELEGRAM_ID: '1',
+    });
+    expect(env.TELEGRAM_BOT_TOKEN).toBe('999888:ABCDEFGHIJ');
+  });
+
+  it('defaults OTP poll off so number-adder can run alone', () => {
+    const env = loadEnv({ ...base, OWNER_TELEGRAM_ID: '1' });
+    expect(env.OTP_POLL_ENABLED).toBe(false);
+    expect(loadEnv({ ...base, OWNER_TELEGRAM_ID: '1', OTP_POLL_ENABLED: 'true' }).OTP_POLL_ENABLED).toBe(true);
+  });
+
+  it('keeps Agent API token optional', () => {
+    const env = loadEnv({ ...base, OWNER_TELEGRAM_ID: '1' });
+    expect(env.TEMP_NUMBERS_API_TOKEN).toBeUndefined();
+  });
+});
+
+describe('normaliseTelegramGroupId', () => {
+  it('maps positive ids to -100… supergroup form', () => {
+    expect(normaliseTelegramGroupId('5587633825')).toBe(-1005587633825);
+    expect(normaliseTelegramGroupId(5587633825)).toBe(-1005587633825);
+  });
+
+  it('keeps negative chat ids as-is', () => {
+    expect(normaliseTelegramGroupId('-1005587633825')).toBe(-1005587633825);
+    expect(normaliseTelegramGroupId(-4815162342)).toBe(-4815162342);
   });
 });
 

@@ -2,7 +2,7 @@ import { run, type RunnerHandle } from '@grammyjs/runner';
 import { GrammyError } from 'grammy';
 import { Redis } from 'ioredis';
 import pg from 'pg';
-import { loadEnv, otpFooter } from './config/env.js';
+import { loadEnv, normaliseTelegramGroupId, otpFooter } from './config/env.js';
 import { createServices, initialiseServices } from './domain/services.js';
 import { buildHttpServer } from './http/server.js';
 import { MemoryCoordination, RedisCoordination, type Coordination } from './infra/coordination.js';
@@ -59,7 +59,9 @@ const agentApi = env.TEMP_NUMBERS_API_TOKEN
     })
   : null;
 if (!agentApi) {
-  logger.warn('TEMP_NUMBERS_API_TOKEN not set: allocate/stock via Agent API unavailable until a Bearer key is provided');
+  logger.warn(
+    'TEMP_NUMBERS_API_TOKEN not set: using web API (agent login) for stock/allocate. Prefer an Agent Developer API Bearer key when available.',
+  );
 }
 
 const gateway = new PanelGateway(
@@ -92,6 +94,25 @@ const services = createServices({
 });
 await initialiseServices(services);
 
+if (env.TELEGRAM_GROUP_ID) {
+  try {
+    const chatId = normaliseTelegramGroupId(env.TELEGRAM_GROUP_ID);
+    const title = env.TELEGRAM_GROUP_TITLE?.trim() || `Group ${Math.abs(chatId)}`;
+    const existing = await store.groups.get(chatId);
+    if (!existing?.enabled) {
+      await store.groups.upsert({
+        chatId,
+        title: existing?.title || title,
+        enabled: true,
+        addedBy: env.OWNER_TELEGRAM_ID ?? null,
+      });
+      logger.info({ chatId }, 'Seeded approved Telegram group from TELEGRAM_GROUP_ID');
+    }
+  } catch (err) {
+    logger.warn({ err }, 'TELEGRAM_GROUP_ID could not be seeded; use /approvegroup in the live chat');
+  }
+}
+
 const deps = { services, logger };
 const separateAdmin = Boolean(env.TELEGRAM_ADMIN_BOT_TOKEN);
 const userOpts: BotOptions = { user: true, admin: !separateAdmin, scope: 'user' };
@@ -116,7 +137,7 @@ if (env.OTP_BOT_TOKEN) {
     otpPoller.start();
   }
 } else {
-  logger.info('OTP_BOT_TOKEN not set: SMS webhook will not post to OTP groups');
+  logger.info('OTP_BOT_TOKEN not set: number-adder only (OTP forwarder deferred)');
 }
 
 const http = buildHttpServer({
