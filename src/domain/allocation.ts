@@ -181,11 +181,15 @@ export class AllocationService {
     }
     if (this.dryRun) return candidates.map((n) => n.number);
 
+    // Snapshot before allocate: web bulk-allocations may pick different free numbers than our candidates.
+    const before = new Set((await this.gateway.getClientNumbers(client.id, range.id)).map((n) => n.number));
+
     let apiError: unknown = null;
     let totalUpdated: number | null = null;
     try {
       ({ totalUpdated } = await this.gateway.allocateNumbers({
         clientId: client.id,
+        rangeId: range.id,
         payout,
         payterm: this.config.payterm,
         numbers: candidates.map((n: PanelNumber) => ({ id: n.id, number: n.number })),
@@ -196,8 +200,14 @@ export class AllocationService {
       this.logger.warn({ err, clientId: client.id, range: range.name }, 'allocate_numbers errored; verifying on panel');
     }
 
-    const held = new Set((await this.gateway.getClientNumbers(client.id, range.id)).map((n) => n.number));
-    const confirmed = candidates.filter((n) => held.has(n.number)).map((n) => n.number);
+    const heldRows = await this.gateway.getClientNumbers(client.id, range.id);
+    const held = new Set(heldRows.map((n) => n.number));
+    const fromCandidates = candidates.filter((n) => held.has(n.number)).map((n) => n.number);
+    const newlyAssigned = heldRows.filter((n) => !before.has(n.number)).map((n) => n.number);
+    // Prefer the pre-selected MSISDNs when the Agent API path assigned them; otherwise take
+    // whatever bulk-allocations just attached (still capped to the requested quantity).
+    const confirmed =
+      fromCandidates.length > 0 ? fromCandidates : newlyAssigned.slice(0, quantity);
     if (confirmed.length === 0) {
       this.logger.error({ clientId: client.id, range: range.name, totalUpdated }, 'Allocation not confirmed on panel');
       throw apiError ? asDomain(apiError) : new DomainError('ALLOCATION_FAILED', 'Panel did not allocate the numbers');

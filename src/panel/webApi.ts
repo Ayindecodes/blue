@@ -216,15 +216,24 @@ export class BlueSmsWebApi {
   }
 
   /**
-   * Fallback allocate path when Agent API Bearer is not configured:
-   * POST /api/v1/my/sms/assignments/numbers/bulk
+   * Fallback allocate path when Agent API Bearer is not configured.
+   *
+   * Must use POST /my/sms/bulk-allocations (accepts `client_price_per_sms`).
+   * Do NOT use /my/sms/assignments/numbers/bulk — that schema has no client price field,
+   * so panel CLIENT PAYOUT stays 0 even when the bot stores a payout.
    */
   async allocateNumbers(input: AllocateNumbersInput): Promise<AllocationResult> {
-    const data = await this.request<Record<string, unknown>>('POST', '/my/sms/assignments/numbers/bulk', {
+    if (!(input.rangeId > 0)) {
+      throw new PanelError('rangeId is required for web bulk-allocations', 'protocol');
+    }
+    const qty = Math.max(input.numbers.length, 1);
+    const data = await this.request<Record<string, unknown>>('POST', '/my/sms/bulk-allocations', {
       json: {
-        number_ids: input.numbers.map((n) => n.id),
-        assigned_client_id: input.clientId,
-        assignment_payment_term: input.payterm,
+        range_ids: [input.rangeId],
+        target_client_ids: [input.clientId],
+        payment_term: input.payterm,
+        qty_each_range: qty,
+        client_price_per_sms: input.payout,
         notes: input.notes ?? `bot payout=${input.payout}`,
       },
       okStatuses: [200, 201, 202],
@@ -232,7 +241,7 @@ export class BlueSmsWebApi {
     const normalised = normaliseAllocationResult((data ?? {}) as Record<string, unknown>);
     if (normalised.totalUpdated === 0) {
       // Some web responses omit counts; treat requested size as success signal and let gateway verify.
-      return { totalUpdated: input.numbers.length, raw: (data as Record<string, unknown>) ?? {} };
+      return { totalUpdated: qty, raw: (data as Record<string, unknown>) ?? {} };
     }
     return normalised;
   }

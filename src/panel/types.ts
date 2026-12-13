@@ -38,7 +38,9 @@ export interface RangeInfo {
 
 export interface AllocateNumbersInput {
   clientId: number;
-  /** Client price per SMS charged on the allocation. */
+  /** Panel range id (required for web bulk-allocations; ignored by Agent API number_ids path). */
+  rangeId: number;
+  /** Client price per SMS charged on the allocation (`client_price_per_sms` on the panel). */
   payout: number;
   /** Blue SMS payment term string, e.g. "7/1". */
   payterm: string;

@@ -24,7 +24,7 @@ describe('BlueSmsAgentApi.allocate', () => {
   it('posts number_ids + payment_term to Agent API /v1/allocations', async () => {
     const calls = capture({ success: true, data: { created_count: 2, assignment_ids: [7101, 7102] } });
     const api = new BlueSmsAgentApi({ baseUrl: 'https://agent-api.blue-sms.net', token: 'tok', logger: silentLogger });
-    const result = await api.allocate({ clientId: 47, payout: 0.018, payterm: '7/1', numbers });
+    const result = await api.allocate({ clientId: 47, rangeId: 10, payout: 0.018, payterm: '7/1', numbers });
     expect(calls[0]).toMatchObject({
       url: 'https://agent-api.blue-sms.net/v1/allocations',
       auth: 'Bearer tok',
@@ -43,7 +43,7 @@ describe('BlueSmsAgentApi.allocate', () => {
   it('maps HTTP 429 to PanelError busy (not a per-user cooldown)', async () => {
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ success: false, error: { code: 'RATE_LIMIT', message: 'busy' } }), { status: 429 }));
     const api = new BlueSmsAgentApi({ baseUrl: 'https://agent-api.blue-sms.net', token: 'tok', logger: silentLogger });
-    await expect(api.allocate({ clientId: 1, payout: 0.01, payterm: '7/1', numbers })).rejects.toMatchObject({ kind: 'busy', status: 429 });
+    await expect(api.allocate({ clientId: 1, rangeId: 10, payout: 0.01, payterm: '7/1', numbers })).rejects.toMatchObject({ kind: 'busy', status: 429 });
   });
 });
 
@@ -89,7 +89,7 @@ describe('BlueSmsAgentApi.firstAvailableNumbers', () => {
 });
 
 describe('BlueSmsWebApi.allocateNumbers', () => {
-  it('posts bulk assignment to web API when Agent token is absent', async () => {
+  it('posts priced bulk-allocations (not assignments/numbers/bulk) when Agent token is absent', async () => {
     const calls: Array<{ url: string; body: unknown }> = [];
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
       calls.push({ url, body: init.body ? JSON.parse(String(init.body)) : null });
@@ -110,18 +110,22 @@ describe('BlueSmsWebApi.allocateNumbers', () => {
     });
     const result = await api.allocateNumbers({
       clientId: 47,
-      payout: 0.018,
+      rangeId: 321,
+      payout: 0.008,
       payterm: '7/1',
       numbers: [
         { id: 1, number: '201' },
         { id: 2, number: '202' },
       ],
     });
-    expect(calls[0]?.url).toContain('/api/v1/my/sms/assignments/numbers/bulk');
+    expect(calls[0]?.url).toContain('/api/v1/my/sms/bulk-allocations');
+    expect(calls[0]?.url).not.toContain('/assignments/numbers/bulk');
     expect(calls[0]?.body).toMatchObject({
-      number_ids: [1, 2],
-      assigned_client_id: 47,
-      assignment_payment_term: '7/1',
+      range_ids: [321],
+      target_client_ids: [47],
+      payment_term: '7/1',
+      qty_each_range: 2,
+      client_price_per_sms: 0.008,
     });
     expect(result.totalUpdated).toBe(2);
   });

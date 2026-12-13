@@ -132,7 +132,7 @@ export class PanelGateway implements TempNumbersGateway {
           return await this.agentApi.allocate(input);
         } catch (err) {
           if (err instanceof PanelError && (err.kind === 'busy' || err.kind === 'auth')) throw err;
-          this.logger.warn({ err }, 'Agent API allocate failed; falling back to web API bulk assignment');
+          this.logger.warn({ err }, 'Agent API allocate failed; falling back to web bulk-allocations');
         }
       }
       return await this.webApi.allocateNumbers(input);
