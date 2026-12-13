@@ -1,0 +1,44 @@
+# Template for a client instance (copy of /opt/tn-davidmikee/compose.yml). Set name: and the .env/pg.env files per client.
+name: tn-davidmikee
+services:
+  postgres:
+    image: postgres:16-alpine
+    env_file: pg.env
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U tempnumbers"], interval: 5s, retries: 20 }
+    mem_limit: 300m
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction"]
+    volumes: [redisdata:/data]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 20 }
+    mem_limit: 100m
+    restart: unless-stopped
+  bot:
+    image: tempnumbers-bot:latest
+    env_file: .env
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    mem_limit: 400m
+    restart: unless-stopped
+  # Optional: set OTP_BOT_TOKEN in .env, then `docker compose up -d otp`
+  otp:
+    image: tempnumbers-bot:latest
+    command: ["node", "dist/otp/main.js"]
+    env_file: .env
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    mem_limit: 200m
+    restart: unless-stopped
+    profiles: ["otp"]
+volumes:
+  pgdata:
+  redisdata:

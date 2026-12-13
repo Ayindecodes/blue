@@ -1,0 +1,40 @@
+{
+  "name": "blue-sms-telegram-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Telegram user + admin bot for the Blue SMS (blue-sms.net) agent panel",
+  "type": "module",
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "dev:otp": "tsx watch src/otp/main.ts",
+    "start": "node dist/main.js",
+    "start:otp": "node dist/otp/main.js",
+    "build": "tsc -p tsconfig.build.json && node -e \"require('fs').cpSync('src/store/pg/migrations','dist/store/pg/migrations',{recursive:true})\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "migrate": "tsx src/store/pg/migrate.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "panel:smoke": "tsx scripts/panel-smoke.ts"
+  },
+  "dependencies": {
+    "@grammyjs/runner": "^2.0.3",
+    "dotenv": "^18.0.6",
+    "fastify": "^5.12.5",
+    "grammy": "^1.46.0",
+    "ioredis": "^6.0.0",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.4",
+    "@types/pg": "^8.23.1",
+    "pino-pretty": "^13.2.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.11"
+  }
+}
