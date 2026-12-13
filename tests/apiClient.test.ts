@@ -89,11 +89,40 @@ describe('BlueSmsAgentApi.firstAvailableNumbers', () => {
 });
 
 describe('BlueSmsWebApi.allocateNumbers', () => {
-  it('posts priced bulk-allocations (not assignments/numbers/bulk) when Agent token is absent', async () => {
-    const calls: Array<{ url: string; body: unknown }> = [];
-    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-      calls.push({ url, body: init.body ? JSON.parse(String(init.body)) : null });
-      return new Response(JSON.stringify({ success: true, data: { assigned: 2 } }), {
+  it('posts priced bulk-allocations, polls to completed, and downloads MSISDNs', async () => {
+    const calls: Array<{ url: string; body: unknown; method?: string }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      const method = init?.method ?? 'GET';
+      calls.push({ url: u, body: init?.body ? JSON.parse(String(init.body)) : null, method });
+      if (u.includes('/my/sms/bulk-allocations') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              batches: [{ id: 99, status: 'queued', total_assigned: 0, total_requested: 2 }],
+              total_assigned: 0,
+              status: 'queued',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.includes('/my/sms/bulk-allocations') && method === 'GET' && !u.includes('/download/')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              items: [{ id: 99, status: 'completed', total_assigned: 2, total_requested: 2 }],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (u.includes('/download/txt')) {
+        return new Response('234111\n234222\n', { status: 200, headers: { 'Content-Type': 'text/plain' } });
+      }
+      return new Response(JSON.stringify({ success: true, data: {} }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -118,9 +147,10 @@ describe('BlueSmsWebApi.allocateNumbers', () => {
         { id: 2, number: '202' },
       ],
     });
-    expect(calls[0]?.url).toContain('/api/v1/my/sms/bulk-allocations');
-    expect(calls[0]?.url).not.toContain('/assignments/numbers/bulk');
-    expect(calls[0]?.body).toMatchObject({
+    const post = calls.find((c) => c.method === 'POST');
+    expect(post?.url).toContain('/api/v1/my/sms/bulk-allocations');
+    expect(post?.url).not.toContain('/assignments/numbers/bulk');
+    expect(post?.body).toMatchObject({
       range_ids: [321],
       target_client_ids: [47],
       payment_term: '7/1',
@@ -128,6 +158,7 @@ describe('BlueSmsWebApi.allocateNumbers', () => {
       client_price_per_sms: 0.008,
     });
     expect(result.totalUpdated).toBe(2);
+    expect(result.numbers).toEqual(['234111', '234222']);
   });
 });
 

@@ -97,6 +97,33 @@ export class BlueSmsWebApi {
     return this.request('GET', path, { query });
   }
 
+  /** GET that returns a raw text/csv body (bulk-allocation downloads). */
+  private async requestText(method: string, path: string): Promise<string> {
+    const once = async (token: string) =>
+      panelRequest(this.url(path), {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Origin: this.opts.siteOrigin,
+          'User-Agent': 'Mozilla/5.0 (compatible; BlueSmsBot/1.0)',
+        },
+        raw: true,
+      });
+
+    let token = await this.bearer();
+    let res = await once(token);
+    if (res.status === 401) {
+      this.token = null;
+      token = await this.bearer();
+      res = await once(token);
+    }
+    if (res.status === 429) throw new PanelError('Web API busy (HTTP 429)', 'busy', 429);
+    if (![200, 201].includes(res.status)) {
+      throw new PanelError(`Web API ${path} failed (HTTP ${res.status})`, 'protocol', res.status);
+    }
+    return res.text();
+  }
+
   async listRanges(): Promise<RangeInfo[]> {
     const data = await this.get<Page<{ id: number; range_name: string; prefix?: string | null; free_numbers_count?: number; agent_payouts?: Record<string, number> }>>(
       '/my/sms/ranges',
@@ -221,13 +248,20 @@ export class BlueSmsWebApi {
    * Must use POST /my/sms/bulk-allocations (accepts `client_price_per_sms`).
    * Do NOT use /my/sms/assignments/numbers/bulk — that schema has no client price field,
    * so panel CLIENT PAYOUT stays 0 even when the bot stores a payout.
+   *
+   * Bulk-allocations is async (`queued` → `completed`); we poll then download the txt
+   * so the domain layer can confirm the MSISDNs that were actually assigned.
    */
   async allocateNumbers(input: AllocateNumbersInput): Promise<AllocationResult> {
     if (!(input.rangeId > 0)) {
       throw new PanelError('rangeId is required for web bulk-allocations', 'protocol');
     }
     const qty = Math.max(input.numbers.length, 1);
-    const data = await this.request<Record<string, unknown>>('POST', '/my/sms/bulk-allocations', {
+    const data = await this.request<{
+      batches?: Array<{ id?: number; status?: string; total_assigned?: number; total_requested?: number }>;
+      total_assigned?: number;
+      status?: string;
+    }>('POST', '/my/sms/bulk-allocations', {
       json: {
         range_ids: [input.rangeId],
         target_client_ids: [input.clientId],
@@ -238,14 +272,64 @@ export class BlueSmsWebApi {
       },
       okStatuses: [200, 201, 202],
     });
-    const normalised = normaliseAllocationResult((data ?? {}) as Record<string, unknown>);
-    if (normalised.totalUpdated === 0) {
-      // Some web responses omit counts; treat requested size as success signal and let gateway verify.
-      return { totalUpdated: qty, raw: (data as Record<string, unknown>) ?? {} };
+
+    const batchId = Number(data?.batches?.[0]?.id ?? 0);
+    const completed = batchId > 0 ? await this.waitForBulkAllocation(batchId) : null;
+    const assigned = Number(completed?.total_assigned ?? data?.total_assigned ?? 0);
+    const numbers = batchId > 0 && assigned > 0 ? await this.downloadBulkAllocationNumbers(batchId) : [];
+
+    return {
+      totalUpdated: assigned > 0 ? assigned : numbers.length,
+      numbers: numbers.length > 0 ? numbers : undefined,
+      raw: { ...(data as Record<string, unknown>), batchId, completed },
+    };
+  }
+
+  /** Poll GET /my/sms/bulk-allocations until the batch leaves `queued` / `running`. */
+  private async waitForBulkAllocation(
+    batchId: number,
+    opts?: { timeoutMs?: number; intervalMs?: number },
+  ): Promise<{ id: number; status: string; total_assigned: number; total_requested: number }> {
+    const timeoutMs = opts?.timeoutMs ?? 60_000;
+    const intervalMs = opts?.intervalMs ?? 1_000;
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      const page = await this.get<{
+        items?: Array<{ id?: number; status?: string; total_assigned?: number; total_requested?: number }>;
+      }>('/my/sms/bulk-allocations', { page: 1, page_size: 20, sort_direction: 'desc' });
+      const hit = (page.items ?? []).find((b) => Number(b.id) === batchId);
+      if (hit) {
+        const status = String(hit.status ?? '').toLowerCase();
+        if (status === 'completed' || status === 'done' || status === 'failed' || status === 'error') {
+          return {
+            id: batchId,
+            status,
+            total_assigned: Number(hit.total_assigned ?? 0),
+            total_requested: Number(hit.total_requested ?? 0),
+          };
+        }
+      }
+      await sleep(intervalMs);
     }
-    return normalised;
+    throw new PanelError(`Bulk allocation ${batchId} did not complete in time`, 'timeout');
+  }
+
+  private async downloadBulkAllocationNumbers(batchId: number): Promise<string[]> {
+    try {
+      const text = await this.requestText('GET', `/my/sms/bulk-allocations/${batchId}/download/txt`);
+      return text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => /^\d{6,}$/.test(l));
+    } catch (err) {
+      this.opts.logger.warn({ err, batchId }, 'Failed to download bulk-allocation numbers txt');
+      return [];
+    }
   }
 }
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 interface RawWebNumber {
   id: number | string;

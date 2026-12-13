@@ -186,14 +186,17 @@ export class AllocationService {
 
     let apiError: unknown = null;
     let totalUpdated: number | null = null;
+    let reportedNumbers: string[] = [];
     try {
-      ({ totalUpdated } = await this.gateway.allocateNumbers({
+      const result = await this.gateway.allocateNumbers({
         clientId: client.id,
         rangeId: range.id,
         payout,
         payterm: this.config.payterm,
         numbers: candidates.map((n: PanelNumber) => ({ id: n.id, number: n.number })),
-      }));
+      });
+      totalUpdated = result.totalUpdated;
+      reportedNumbers = result.numbers ?? [];
     } catch (err) {
       // A timeout does not mean nothing happened: verify against the panel before deciding.
       apiError = err;
@@ -204,10 +207,13 @@ export class AllocationService {
     const held = new Set(heldRows.map((n) => n.number));
     const fromCandidates = candidates.filter((n) => held.has(n.number)).map((n) => n.number);
     const newlyAssigned = heldRows.filter((n) => !before.has(n.number)).map((n) => n.number);
-    // Prefer the pre-selected MSISDNs when the Agent API path assigned them; otherwise take
-    // whatever bulk-allocations just attached (still capped to the requested quantity).
+    // Prefer Agent API candidate hits; else bulk-allocation download; else panel before/after diff.
     const confirmed =
-      fromCandidates.length > 0 ? fromCandidates : newlyAssigned.slice(0, quantity);
+      fromCandidates.length > 0
+        ? fromCandidates
+        : reportedNumbers.length > 0
+          ? reportedNumbers.slice(0, quantity)
+          : newlyAssigned.slice(0, quantity);
     if (confirmed.length === 0) {
       this.logger.error({ clientId: client.id, range: range.name, totalUpdated }, 'Allocation not confirmed on panel');
       throw apiError ? asDomain(apiError) : new DomainError('ALLOCATION_FAILED', 'Panel did not allocate the numbers');

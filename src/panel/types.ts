@@ -52,6 +52,8 @@ export interface AllocationResult {
   /** Normalised count of numbers assigned (from created_count / assigned / updated). */
   totalUpdated: number;
   assignmentIds?: number[];
+  /** MSISDNs known to have been assigned (e.g. from web bulk-allocation download). */
+  numbers?: string[];
   raw?: Record<string, unknown>;
 }
 
