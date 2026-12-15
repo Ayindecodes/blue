@@ -146,6 +146,21 @@ describe('allocation', () => {
     expect(new Set(env.gw.ownersOf(r.allocation.numbers))).toEqual(new Set([82849]));
   });
 
+  it('uses bulk-download MSISDNs when panel assigns different free stock than candidates', async () => {
+    const env = await linkedFixture();
+    env.gw.allocateViaBulkPick = true;
+    const candidatesBefore = (await env.gw.getUnallocatedNumbers(27641, 40)).map((n) => n.number);
+    const r = await env.s.allocations.allocate(env.emma, 27641, 'bulk-pick');
+    // Requested 40; bulk pick starts mid-pool so candidate overlap is only ~20 — file must still be full.
+    expect(r.allocation.allocated).toBe(40);
+    expect(r.allocation.numbers).toHaveLength(40);
+    expect(new Set(env.gw.ownersOf(r.allocation.numbers))).toEqual(new Set([82849]));
+    const overlap = r.allocation.numbers.filter((n) => candidatesBefore.includes(n));
+    expect(overlap.length).toBeGreaterThan(0);
+    expect(overlap.length).toBeLessThan(40);
+    expect(r.allocation.numbers.some((n) => !candidatesBefore.includes(n))).toBe(true);
+  });
+
   it('dry-run mode never calls the panel allocation endpoint', async () => {
     const env = await linkedFixture({ mode: 'dry_run' });
     const r = await env.s.allocations.allocate(env.emma, 27641, 'x');

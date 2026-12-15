@@ -162,6 +162,60 @@ describe('BlueSmsWebApi.allocateNumbers', () => {
   });
 });
 
+describe('BlueSmsWebApi.listClientNumbers', () => {
+  it('pages through all assigned numbers for a client', async () => {
+    const pages: Record<string, unknown>[] = [
+      {
+        success: true,
+        data: {
+          items: Array.from({ length: 100 }, (_, i) => ({
+            id: i + 1,
+            msisdn: String(100000 + i),
+            range_id: 321,
+            assigned_client: { id: 47 },
+            status: 'assigned',
+          })),
+          pagination: { page: 1, page_size: 100, total_pages: 2 },
+        },
+      },
+      {
+        success: true,
+        data: {
+          items: [
+            { id: 101, msisdn: '100100', range_id: 321, assigned_client: { id: 47 }, status: 'assigned' },
+            { id: 102, msisdn: '100101', range_id: 321, assigned_client: { id: 99 }, status: 'assigned' },
+          ],
+          pagination: { page: 2, page_size: 100, total_pages: 2 },
+        },
+      },
+    ];
+    let pageCalls = 0;
+    vi.stubGlobal('fetch', async (url: string) => {
+      pageCalls += 1;
+      const u = new URL(url);
+      const page = Number(u.searchParams.get('page') ?? '1');
+      return new Response(JSON.stringify(pages[page - 1] ?? { success: true, data: { items: [] } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const auth = {
+      login: async () => ({ token: 'jwt-web', user: { id: 1, role: 'agent' } }),
+    } as unknown as BlueSmsWebAuth;
+    const api = new BlueSmsWebApi(auth, {
+      apiBaseUrl: 'https://api.blue-sms.net',
+      siteOrigin: 'https://blue-sms.net',
+      username: 'agent',
+      password: 'pw',
+      logger: silentLogger,
+    });
+    const nums = await api.listClientNumbers(47, 321);
+    expect(pageCalls).toBe(2);
+    expect(nums).toHaveLength(101);
+    expect(nums.at(-1)).toEqual(expect.objectContaining({ id: 101, number: '100100', clientId: 47 }));
+  });
+});
+
 describe('BlueSmsWebApi.listAvailableNumbers', () => {
   it('pages past client-assigned rows until it finds unassigned stock for the range', async () => {
     const pages: Record<string, unknown>[] = [
