@@ -231,15 +231,39 @@ export class BlueSmsWebApi {
     return out.slice(0, want);
   }
 
+  /**
+   * All numbers currently assigned to a client (optionally filtered by range).
+   * Pages through the panel — a single page of 100 truncates busy clients and breaks
+   * allocate confirmation (before/after diffs and candidate hits).
+   */
   async listClientNumbers(clientId: number, rangeId?: number): Promise<PanelNumber[]> {
-    const data = await this.get<Page<RawWebNumber>>('/my/sms/numbers', {
-      client_id: clientId,
-      range_id: rangeId,
-      allocation: 'assigned',
-      page: 1,
-      page_size: 100,
-    });
-    return (data.items ?? []).map(mapWebNumber).filter((n) => n.clientId === clientId);
+    const pageSize = 100;
+    const out: PanelNumber[] = [];
+    const maxPages = 50;
+
+    for (let page = 1; page <= maxPages; page++) {
+      const data = await this.get<Page<RawWebNumber>>('/my/sms/numbers', {
+        client_id: clientId,
+        range_id: rangeId,
+        allocation: 'assigned',
+        page,
+        page_size: pageSize,
+      });
+      const items = data.items ?? [];
+      if (items.length === 0) break;
+      for (const raw of items) {
+        const n = mapWebNumber(raw);
+        if (n.clientId === clientId) out.push(n);
+      }
+      const totalPages = data.pagination?.total_pages;
+      if (totalPages) {
+        if (page >= totalPages) break;
+      } else if (items.length < pageSize) {
+        break;
+      }
+    }
+
+    return out;
   }
 
   /**

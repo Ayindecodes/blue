@@ -36,6 +36,29 @@ export interface AllocationResult {
 
 const asDomain = (err: unknown): unknown => (err instanceof PanelError ? err.toDomain() : err);
 
+/** Choose the MSISDN list that should go in the bot DB / Telegram file after a panel allocate. */
+export function pickConfirmedMsisdns(input: {
+  candidates: Array<{ number: string }>;
+  fromCandidates: string[];
+  reportedNumbers: string[];
+  newlyAssigned: string[];
+  quantity: number;
+}): string[] {
+  const { candidates, fromCandidates, reportedNumbers, newlyAssigned, quantity } = input;
+  const cap = (nums: string[]) => nums.slice(0, quantity);
+
+  if (fromCandidates.length > 0 && fromCandidates.length === candidates.length) {
+    return fromCandidates;
+  }
+  if (reportedNumbers.length > 0) {
+    return cap(reportedNumbers);
+  }
+  if (newlyAssigned.length > 0) {
+    return cap(newlyAssigned);
+  }
+  return fromCandidates;
+}
+
 export class AllocationService {
   constructor(
     private readonly store: Store,
@@ -207,13 +230,19 @@ export class AllocationService {
     const held = new Set(heldRows.map((n) => n.number));
     const fromCandidates = candidates.filter((n) => held.has(n.number)).map((n) => n.number);
     const newlyAssigned = heldRows.filter((n) => !before.has(n.number)).map((n) => n.number);
-    // Prefer Agent API candidate hits; else bulk-allocation download; else panel before/after diff.
-    const confirmed =
-      fromCandidates.length > 0
-        ? fromCandidates
-        : reportedNumbers.length > 0
-          ? reportedNumbers.slice(0, quantity)
-          : newlyAssigned.slice(0, quantity);
+    // Confirmation priority:
+    // 1. Full candidate hits — Agent API assigns by number_id, so this must match.
+    // 2. Bulk-allocation download — web path picks its own free stock; download is authoritative.
+    //    Do NOT prefer a non-empty partial candidate overlap (common when bulk picks a different
+    //    slice of the same free pool): that truncated the DM/file while the panel got full qty.
+    // 3. Before/after panel diff, then partial candidate hits as last resort.
+    const confirmed = pickConfirmedMsisdns({
+      candidates,
+      fromCandidates,
+      reportedNumbers,
+      newlyAssigned,
+      quantity,
+    });
     if (confirmed.length === 0) {
       this.logger.error({ clientId: client.id, range: range.name, totalUpdated }, 'Allocation not confirmed on panel');
       throw apiError ? asDomain(apiError) : new DomainError('ALLOCATION_FAILED', 'Panel did not allocate the numbers');

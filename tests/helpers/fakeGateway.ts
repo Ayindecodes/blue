@@ -35,6 +35,12 @@ export class FakeGateway implements TempNumbersGateway {
   throttleLogin = false;
   /** Only allocate the first N numbers of a request (simulates a partial panel update). */
   allocateOnlyFirst: number | null = null;
+  /**
+   * Simulate web bulk-allocations: assign `qty` free numbers from an offset into the free
+   * pool (partial overlap with getUnallocatedNumbers candidates) and report MSISDNs via
+   * `result.numbers` (like the bulk-allocation download).
+   */
+  allocateViaBulkPick = false;
 
   addClient(id: number, username: string, password = 'secret', opts: { active?: boolean; portal?: 'client' | 'agent' } = {}) {
     this.clients.set(id, { id, username, password, active: opts.active ?? true, lastLogin: null, portal: opts.portal ?? 'client' });
@@ -122,6 +128,24 @@ export class FakeGateway implements TempNumbersGateway {
     this.failNextAllocate = null;
     if (failure === 'error') throw new PanelError('allocate_numbers failed: boom', 'protocol');
     if (failure === 'timeout_not_applied') throw new PanelError('timeout', 'timeout');
+
+    if (this.allocateViaBulkPick) {
+      const name =
+        this.rangeName(input.rangeId) ??
+        this.numbers.find((n) => n.id === input.numbers[0]?.id)?.rangeName;
+      const free = this.numbers.filter((n) => n.clientId === 0 && (!name || n.rangeName === name));
+      const qty = input.numbers.length;
+      // Offset into the free pool so only a subset overlaps candidates (which take from the start).
+      const offset = Math.max(1, Math.floor(qty / 2));
+      const picked = free.slice(offset, offset + qty);
+      for (const n of picked) {
+        n.clientId = input.clientId;
+        n.clientPayout = input.payout;
+      }
+      if (failure === 'timeout_but_applied') throw new PanelError('timeout', 'timeout');
+      return { totalUpdated: picked.length, numbers: picked.map((n) => n.number) };
+    }
+
     const ids = new Set(input.numbers.slice(0, this.allocateOnlyFirst ?? undefined).map((n) => n.id));
     let updated = 0;
     for (const n of this.numbers) {
