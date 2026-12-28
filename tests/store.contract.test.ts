@@ -69,6 +69,7 @@ describe.each(factories)('%s store', (_name, make) => {
     await store.allocations.succeed(a.allocation.id, { allocated: 2, numbers: ['1', '2'], payout: 0.007, rangeId: 5, otpOverrideUsed: false });
     expect((await store.allocations.latestSucceeded(100))?.numbers).toEqual(['1', '2']);
     expect(await store.allocations.countSucceeded(100)).toBe(1);
+    expect(await store.allocations.listAllocatedNumbers({ source: 'bot' })).toEqual(expect.arrayContaining(['1', '2']));
   });
 
   it('latestSucceeded excludes dry runs unless asked, and panel imports are idempotent', async () => {

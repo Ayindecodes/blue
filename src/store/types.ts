@@ -228,6 +228,8 @@ export interface AllocationRepo {
   latestForTelegramUser(telegramUserId: number): Promise<Allocation | null>;
   importPanelAllocation(input: { clientId: number; clientUsername: string; rangeName: string | null; numbers: string[]; allocatedAt: Date }): Promise<Allocation>;
   countSucceeded(clientId: number): Promise<number>;
+  /** MSISDNs already handed out by succeeded allocations (used to keep dry-run batches unique). */
+  listAllocatedNumbers(opts?: { source?: AllocationSource; rangeId?: number }): Promise<string[]>;
   /** Fails pending rows older than `olderThan` (crash recovery). Returns how many were failed. */
   failStalePending(olderThan: Date): Promise<number>;
 }

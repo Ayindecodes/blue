@@ -431,6 +431,17 @@ export function createPgStore(pool: pg.Pool): Store {
           ?.c ?? 0,
       );
     },
+    async listAllocatedNumbers(opts) {
+      const rows = await pool.query<{ number: string }>(
+        `SELECT DISTINCT unnest(numbers) AS number
+           FROM allocations
+          WHERE status = 'succeeded' AND allocated > 0
+            AND ($1::text IS NULL OR source = $1)
+            AND ($2::int IS NULL OR range_id = $2)`,
+        [opts?.source ?? null, opts?.rangeId ?? null],
+      );
+      return rows.rows.map((r) => r.number);
+    },
     async failStalePending(olderThan) {
       const res = await pool.query(
         `UPDATE allocations SET status = 'failed', error = 'interrupted', completed_at = now()

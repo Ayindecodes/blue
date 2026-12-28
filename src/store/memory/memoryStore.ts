@@ -322,6 +322,16 @@ export function createMemoryStore(now: () => Date = () => new Date()): Store {
       async countSucceeded(clientId) {
         return [...allocations.values()].filter((a) => a.clientId === clientId && a.status === 'succeeded' && a.source === 'bot').length;
       },
+      async listAllocatedNumbers(opts) {
+        const seen = new Set<string>();
+        for (const a of allocations.values()) {
+          if (a.status !== 'succeeded' || a.allocated <= 0) continue;
+          if (opts?.source && a.source !== opts.source) continue;
+          if (opts?.rangeId !== undefined && a.rangeId !== opts.rangeId) continue;
+          for (const n of a.numbers) seen.add(n);
+        }
+        return [...seen];
+      },
       async failStalePending(olderThan) {
         let count = 0;
         for (const a of allocations.values()) {

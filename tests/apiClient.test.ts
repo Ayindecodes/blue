@@ -86,6 +86,28 @@ describe('BlueSmsAgentApi.firstAvailableNumbers', () => {
     const nums = await api.firstAvailableNumbers(10, 1);
     expect(nums).toEqual([expect.objectContaining({ id: 2, number: '222', clientId: 0, rangeId: 10 })]);
   });
+
+  it('does not treat already-assigned rows as free stock when assigned_client is a bare id', async () => {
+    vi.stubGlobal('fetch', async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            items: [
+              { id: 1, number: '111', range_id: 10, assigned_client: 7, status: 'assigned' },
+              { id: 2, number: '222', range_id: 10, assigned_client: null, assigned_client_id: 8, status: 'assigned' },
+              { id: 3, number: '333', range_id: 10, assigned_client: null, status: 'available' },
+            ],
+            pagination: { page: 1, page_size: 100, total_pages: 1 },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const api = new BlueSmsAgentApi({ baseUrl: 'https://agent-api.blue-sms.net', token: 'tok', logger: silentLogger });
+    const nums = await api.firstAvailableNumbers(10, 2);
+    expect(nums).toEqual([expect.objectContaining({ id: 3, number: '333', clientId: 0 })]);
+  });
 });
 
 describe('BlueSmsWebApi.allocateNumbers', () => {
@@ -213,5 +235,36 @@ describe('BlueSmsWebApi.listAvailableNumbers', () => {
       expect.objectContaining({ id: 3, number: '333', clientId: 0, rangeId: 321 }),
       expect.objectContaining({ id: 5, number: '555', clientId: 0, rangeId: 321 }),
     ]);
+  });
+
+  it('pages client numbers past the first 100 assigned rows', async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      id: i + 1,
+      msisdn: `100${i}`,
+      range_id: 321,
+      assigned_client: { id: 47 },
+    }));
+    const page2 = [{ id: 101, msisdn: '200', range_id: 321, assigned_client: { id: 47 } }];
+    vi.stubGlobal('fetch', async (url: string) => {
+      const page = Number(new URL(url).searchParams.get('page') ?? '1');
+      const items = page === 1 ? page1 : page === 2 ? page2 : [];
+      return new Response(JSON.stringify({ success: true, data: { items, pagination: { page, page_size: 100, total_pages: 2 } } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const auth = {
+      login: async () => ({ token: 'jwt-web', user: { id: 1, role: 'agent' } }),
+    } as unknown as BlueSmsWebAuth;
+    const api = new BlueSmsWebApi(auth, {
+      apiBaseUrl: 'https://api.blue-sms.net',
+      siteOrigin: 'https://blue-sms.net',
+      username: 'agent',
+      password: 'pw',
+      logger: silentLogger,
+    });
+    const nums = await api.listClientNumbers(47, 321);
+    expect(nums).toHaveLength(101);
+    expect(nums.at(-1)).toMatchObject({ id: 101, number: '200', clientId: 47 });
   });
 });

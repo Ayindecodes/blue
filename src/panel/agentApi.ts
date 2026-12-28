@@ -1,5 +1,6 @@
 import type { Logger } from '../lib/logger.js';
 import { PanelError } from '../lib/errors.js';
+import { assignedClientId } from './assignedClient.js';
 import { panelRequest, readJson } from './http.js';
 import type {
   AllocateNumbersInput,
@@ -56,7 +57,8 @@ interface RawNumber {
   range_id?: number | string;
   range_name?: string;
   status?: string;
-  assigned_client?: { id?: number; username?: string } | null;
+  assigned_client?: { id?: number; username?: string } | number | string | null;
+  assigned_client_id?: number | string | null;
   assigned_agent_payout?: number | null;
   assigned_client_payout?: number | null;
   active_assignment_id?: number | null;
@@ -289,13 +291,12 @@ export class BlueSmsAgentApi {
 }
 
 function mapNumber(r: RawNumber): PanelNumber {
-  const clientId = r.assigned_client?.id ? Number(r.assigned_client.id) : r.status === 'available' ? 0 : Number(r.assigned_client?.id ?? 0);
   return {
     id: Number(r.id),
     rangeName: String(r.range_name ?? ''),
     number: String(r.msisdn ?? r.number ?? ''),
     agentPayout: Number(r.assigned_agent_payout ?? 0),
-    clientId,
+    clientId: assignedClientId(r),
     clientPayout: Number(r.assigned_client_payout ?? 0),
     rangeId: r.range_id !== undefined ? Number(r.range_id) : undefined,
   };
