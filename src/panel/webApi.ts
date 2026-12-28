@@ -3,6 +3,7 @@ import { PanelError } from '../lib/errors.js';
 import { panelRequest, readJson } from './http.js';
 import type { AllocateNumbersInput, AllocationResult, PanelClient, PanelNumber, RangeInfo, SmsRecord } from './types.js';
 import { normaliseAllocationResult } from './agentApi.js';
+import { assignedClientId } from './assignedClient.js';
 import type { BlueSmsWebAuth } from './webAuth.js';
 
 interface ApiEnvelope<T> {
@@ -232,14 +233,31 @@ export class BlueSmsWebApi {
   }
 
   async listClientNumbers(clientId: number, rangeId?: number): Promise<PanelNumber[]> {
-    const data = await this.get<Page<RawWebNumber>>('/my/sms/numbers', {
-      client_id: clientId,
-      range_id: rangeId,
-      allocation: 'assigned',
-      page: 1,
-      page_size: 100,
-    });
-    return (data.items ?? []).map(mapWebNumber).filter((n) => n.clientId === clientId);
+    const pageSize = 100;
+    const out: PanelNumber[] = [];
+    const maxPages = 50;
+    for (let page = 1; page <= maxPages; page++) {
+      const data = await this.get<Page<RawWebNumber>>('/my/sms/numbers', {
+        client_id: clientId,
+        range_id: rangeId,
+        allocation: 'assigned',
+        page,
+        page_size: pageSize,
+      });
+      const items = data.items ?? [];
+      if (items.length === 0) break;
+      for (const raw of items) {
+        const n = mapWebNumber(raw);
+        if (n.clientId === clientId) out.push(n);
+      }
+      const totalPages = data.pagination?.total_pages;
+      if (totalPages) {
+        if (page >= totalPages) break;
+      } else if (items.length < pageSize) {
+        break;
+      }
+    }
+    return out;
   }
 
   /**
@@ -338,19 +356,19 @@ interface RawWebNumber {
   range_id?: number | string;
   range_name?: string;
   status?: string;
-  assigned_client?: { id?: number; username?: string } | null;
+  assigned_client?: { id?: number; username?: string } | number | string | null;
+  assigned_client_id?: number | string | null;
   assigned_agent_payout?: number | null;
   assigned_client_payout?: number | null;
 }
 
 function mapWebNumber(r: RawWebNumber): PanelNumber {
-  const clientId = r.assigned_client?.id ? Number(r.assigned_client.id) : 0;
   return {
     id: Number(r.id),
     rangeName: String(r.range_name ?? ''),
     number: String(r.msisdn ?? r.number ?? ''),
     agentPayout: Number(r.assigned_agent_payout ?? 0),
-    clientId,
+    clientId: assignedClientId(r),
     clientPayout: Number(r.assigned_client_payout ?? 0),
     rangeId: r.range_id !== undefined ? Number(r.range_id) : undefined,
   };

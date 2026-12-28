@@ -169,9 +169,23 @@ export class AllocationService {
     }
   }
 
+  /**
+   * Numbers that must not be handed out again: dry-run never assigns on the panel, so previously
+   * simulated MSISDNs stay "free"; live requests skip numbers the client already holds.
+   */
+  private async numbersAlreadyIssued(client: PanelClient, range: RangeView): Promise<Set<string>> {
+    if (this.dryRun) {
+      return new Set(await this.store.allocations.listAllocatedNumbers({ source: 'dry_run' }));
+    }
+    return new Set((await this.gateway.getClientNumbers(client.id, range.id)).map((n) => n.number));
+  }
+
   /** Runs under the global allocation lock. Returns the MSISDNs confirmed to belong to the client. */
   private async allocateOnPanel(client: PanelClient, range: RangeView, quantity: number): Promise<string[]> {
-    const candidates = await this.gateway.getUnallocatedNumbers(range.id, quantity);
+    const alreadyIssued = await this.numbersAlreadyIssued(client, range);
+    // Ask for extra stock so already-issued rows that the panel still lists as free can be skipped.
+    const pool = await this.gateway.getUnallocatedNumbers(range.id, quantity + alreadyIssued.size);
+    const candidates = pool.filter((n) => !alreadyIssued.has(n.number)).slice(0, quantity);
     if (candidates.length === 0) throw new DomainError('RANGE_EXHAUSTED');
 
     const payout = range.effectivePayout;
@@ -205,15 +219,14 @@ export class AllocationService {
 
     const heldRows = await this.gateway.getClientNumbers(client.id, range.id);
     const held = new Set(heldRows.map((n) => n.number));
-    const fromCandidates = candidates.filter((n) => held.has(n.number)).map((n) => n.number);
+    const fromCandidates = candidates.filter((n) => held.has(n.number) && !before.has(n.number)).map((n) => n.number);
     const newlyAssigned = heldRows.filter((n) => !before.has(n.number)).map((n) => n.number);
-    // Prefer Agent API candidate hits; else bulk-allocation download; else panel before/after diff.
-    const confirmed =
-      fromCandidates.length > 0
-        ? fromCandidates
-        : reportedNumbers.length > 0
-          ? reportedNumbers.slice(0, quantity)
-          : newlyAssigned.slice(0, quantity);
+    const freshReported = reportedNumbers.filter((n) => !before.has(n));
+    // Prefer newly assigned candidate hits; else bulk-allocation download; else panel before/after diff.
+    // Numbers the client already held are never treated as a new batch.
+    const confirmed = (
+      fromCandidates.length > 0 ? fromCandidates : freshReported.length > 0 ? freshReported.slice(0, quantity) : newlyAssigned.slice(0, quantity)
+    ).filter((n) => !before.has(n));
     if (confirmed.length === 0) {
       this.logger.error({ clientId: client.id, range: range.name, totalUpdated }, 'Allocation not confirmed on panel');
       throw apiError ? asDomain(apiError) : new DomainError('ALLOCATION_FAILED', 'Panel did not allocate the numbers');

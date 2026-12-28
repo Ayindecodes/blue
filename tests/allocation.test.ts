@@ -20,6 +20,33 @@ describe('allocation', () => {
     expect(env.gw.allocateCalls[0]?.payout).toBe(0.009);
   });
 
+  it('a second request from the same user gets a new batch, not the numbers already allocated', async () => {
+    const env = await linkedFixture();
+    await env.s.store.settings.update({ otpGate: 0 });
+    const first = await env.s.allocations.allocate(env.emma, 27641, 'menu-1');
+    const second = await env.s.allocations.allocate(env.emma, 27641, 'menu-2');
+    expect(second.duplicate).toBe(false);
+    expect(second.allocation.numbers).toHaveLength(40);
+    expect(second.allocation.numbers.filter((n) => first.allocation.numbers.includes(n))).toEqual([]);
+    expect(new Set(env.gw.ownersOf(second.allocation.numbers))).toEqual(new Set([82849]));
+  });
+
+  it('does not resend numbers the client already holds when free-stock listing returns them again', async () => {
+    const env = await linkedFixture();
+    await env.s.store.settings.update({ otpGate: 0 });
+    const first = await env.s.allocations.allocate(env.emma, 27641, 'menu-1');
+    const held = first.allocation.numbers.map((number) => env.gw.numbers.find((n) => n.number === number)!);
+    const original = env.gw.getUnallocatedNumbers.bind(env.gw);
+    env.gw.getUnallocatedNumbers = async (rangeId, limit) => {
+      const free = await original(rangeId, limit);
+      const stale = held.slice(0, limit).map((n) => ({ ...n, clientId: 0 }));
+      return [...stale, ...free].slice(0, limit);
+    };
+    const second = await env.s.allocations.allocate(env.emma, 27641, 'menu-2');
+    expect(second.allocation.numbers.filter((n) => first.allocation.numbers.includes(n))).toEqual([]);
+    expect(second.allocation.allocated).toBe(40);
+  });
+
   it('returns the original result for a repeated request key (Telegram retry / double click)', async () => {
     const env = await linkedFixture();
     await env.s.clients.setOtpOverride(owner, 1001, 'always');
@@ -156,5 +183,16 @@ describe('allocation', () => {
     expect(env.gw.numbers.every((n) => n.clientId === 0)).toBe(true);
     // The OTP gate still applies to the simulated batch, so it can be tested end-to-end.
     await expect(env.s.allocations.allocate(env.emma, 27641, 'y')).rejects.toMatchObject({ code: 'OTP_RESTRICTED' });
+  });
+
+  it('dry-run second request issues a new batch instead of the same simulated numbers', async () => {
+    const env = await linkedFixture({ mode: 'dry_run' });
+    await env.s.store.settings.update({ otpGate: 0 });
+    const first = await env.s.allocations.allocate(env.emma, 27641, 'x');
+    const second = await env.s.allocations.allocate(env.emma, 27641, 'y');
+    expect(first.allocation.numbers).toHaveLength(40);
+    expect(second.allocation.numbers).toHaveLength(40);
+    expect(second.allocation.numbers.filter((n) => first.allocation.numbers.includes(n))).toEqual([]);
+    expect(env.gw.allocateCalls).toHaveLength(0);
   });
 });
